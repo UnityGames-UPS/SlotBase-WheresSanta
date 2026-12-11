@@ -351,7 +351,7 @@ public class SocketIOManager : MonoBehaviour
 
     private void OnResultReceived(string jsonData)
     {
-        if (!jsonData.Contains("\"id\":\"ResultData\""))
+        if (string.IsNullOrEmpty(jsonData) || jsonData.IndexOf("\"ResultData\"", StringComparison.OrdinalIgnoreCase) < 0)
         {
             return;
         }
@@ -362,21 +362,24 @@ public class SocketIOManager : MonoBehaviour
         {
             var serverResponse = JsonConvert.DeserializeObject<ServerSpinResponse>(jsonData);
 
-            if (!serverResponse.success)
+            if (serverResponse == null || !serverResponse.success || gameManager == null || gameManager.playerData == null)
             {
                 Debug.LogError("[SocketIO] Spin failed");
+                gameManager?.OnSpinFailed();
                 return;
             }
 
             double currentBalance = gameManager.playerData.balance;
             double betAmount = gameManager.currentBetAmount;
             GameConfig gameConfig = gameManager.gameConfig;
+            bool skipBetDeduction = gameManager.isInFreeSpins || gameManager.balanceSyncedDuringSpin;
 
             SpinResult result = InitDataConverter.ConvertServerResponseToSpinResult(
                 serverResponse,
                 currentBalance,
                 betAmount,
-                gameConfig
+                gameConfig,
+                skipBetDeduction
             );
 
             result.playerData.currentBetIndex = gameManager.currentBetIndex;
@@ -386,6 +389,7 @@ public class SocketIOManager : MonoBehaviour
         catch (Exception e)
         {
             Debug.LogError($"[SocketIO] Result parse failed: {e.Message}");
+            gameManager?.OnSpinFailed();
         }
     }
 
@@ -402,19 +406,24 @@ public class SocketIOManager : MonoBehaviour
     private void OnBalanceSyncReceived(string jsonData)
     {
         Debug.Log($"[SocketIO] Balance Sync received: {jsonData}");
+        if (string.IsNullOrWhiteSpace(jsonData)) return;
 
         try
         {
             var syncData = JsonConvert.DeserializeObject<BalanceSyncData>(jsonData);
-            
-            if (gameManager != null && gameManager.playerData != null)
+
+            if (syncData != null && syncData.balance.HasValue &&
+                InitDataConverter.IsValidBalance(syncData.balance.Value) &&
+                gameManager != null && gameManager.playerData != null)
             {
-                gameManager.playerData.balance = syncData.balance;
-                
-                if (uiManager != null)
-                {
-                    uiManager.UpdateBalanceDisplay();
-                }
+                if (gameManager.IsSpinning() && gameManager.lastResult == null)
+                    gameManager.balanceSyncedDuringSpin = true;
+
+                if (gameManager.lastResult?.playerData != null)
+                    gameManager.lastResult.playerData.balance = syncData.balance.Value;
+
+                gameManager.playerData.balance = syncData.balance.Value;
+                uiManager?.UpdateBalanceDisplay();
             }
         }
         catch (Exception e)
@@ -615,6 +624,13 @@ public class SocketIOManager : MonoBehaviour
             }
         };
 
+        if (gameSocket == null || !isConnected)
+        {
+            Debug.LogError("[SocketIO] Cannot send spin request: socket is disconnected or null");
+            gameManager?.OnSpinFailed();
+            return;
+        }
+
         string json = JsonUtility.ToJson(request);
         gameSocket.Emit("request", json);
     }
@@ -638,13 +654,20 @@ public class SocketIOManager : MonoBehaviour
 
         string json = JsonConvert.SerializeObject(request);
         Debug.Log($"[SocketIO] Bonus request sent: {json}");
-        if (gameSocket != null)
+        if (gameSocket != null && isConnected)
+        {
             gameSocket.Emit("request", json);
+        }
+        else
+        {
+            Debug.LogError("[SocketIO] Cannot send bonus request: socket is disconnected or null");
+            bonusManager?.OnBonusRequestFailed();
+        }
     }
 
     private void OnBonusResultReceived(string jsonData)
     {
-        if (!jsonData.Contains("\"id\":\"bonusResult\""))
+        if (string.IsNullOrEmpty(jsonData) || jsonData.IndexOf("\"bonusResult\"", StringComparison.OrdinalIgnoreCase) < 0)
             return;
 
         Debug.Log($"[SocketIO] Bonus result received: {jsonData}");
@@ -653,13 +676,15 @@ public class SocketIOManager : MonoBehaviour
         {
             var bonusResult = JsonConvert.DeserializeObject<BonusResultData>(jsonData);
 
-            if (bonusResult == null || !bonusResult.success)
+            if (bonusResult == null || !bonusResult.success || bonusResult.payload == null)
             {
                 Debug.LogError("[SocketIO] Bonus result failed or null");
+                bonusManager?.OnBonusRequestFailed();
                 return;
             }
 
-            if (bonusResult.player?.balance != null && gameManager != null && gameManager.playerData != null)
+            if (bonusResult.player?.balance != null && gameManager != null && gameManager.playerData != null &&
+                InitDataConverter.IsValidBalance(bonusResult.player.balance.Value))
             {
                 gameManager.playerData.balance = bonusResult.player.balance.Value;
                 if (uiManager != null) uiManager.UpdateBalanceDisplay();
@@ -671,6 +696,7 @@ public class SocketIOManager : MonoBehaviour
         catch (Exception e)
         {
             Debug.LogError($"[SocketIO] Bonus result parse failed: {e.Message}");
+            bonusManager?.OnBonusRequestFailed();
         }
     }
 
@@ -771,5 +797,5 @@ public class BalanceSyncData
 {
     public string userId;
     public string gameId;
-    public double balance;
+    public double? balance;
 }

@@ -881,18 +881,21 @@ public class SlotView : MonoBehaviour
     if (resultCells != null)
     {
       foreach (var col in resultCells)
+      {
+        if (col?.cells == null) continue;
         foreach (var cell in col.cells)
           if (cell != null && cell.SymbolId == scatterId)
             count++;
+      }
     }
     return count;
   }
 
-  private bool HasScatterWin => CountTotalScatters() >= 3 ||
-      (gameManager?.lastResult?.scatter != null && gameManager.lastResult.scatter.freeGamesTriggered);
+  private bool HasScatterWin => gameManager != null
+      ? (gameManager.IsFreeSpinsPending || gameManager.pendingFreeSpinRetrigger)
+      : (CountTotalScatters() >= 3);
 
-  internal bool HasBonusWin => (gameManager != null && gameManager.IsBonusPending()) ||
-      (gameManager?.lastResult?.christmasGifts != null && gameManager.lastResult.christmasGifts.triggered);
+  internal bool HasBonusWin => gameManager != null && gameManager.IsBonusPending();
 
   private IEnumerator PlayWinPopupOnly(double winAmount, System.Action onComplete)
   {
@@ -1395,8 +1398,9 @@ private IEnumerator PlayWinPresentation(List<WinLine> winLines, System.Action on
     }
     if (duration > 0f)
     {
-      StartCoroutine(PlayWinPass(wins, loopSpine: true));
+      Coroutine pass = StartCoroutine(PlayWinPass(wins, loopSpine: true));
       yield return new WaitForSeconds(duration);
+      if (pass != null) StopCoroutine(pass);
       LowerAllWinCells();
       ReleaseFeatureOverlay();
     }
@@ -1522,7 +1526,7 @@ private IEnumerator PlayWinPresentation(List<WinLine> winLines, System.Action on
   /// </param>
   private void KillWinTweens(bool stopCoroutine = true, bool interruptedBySpin = true)
   {
-    payCalculator?.ResetLines();
+    if (payCalculator != null) payCalculator.ResetLines();
     foreach (var tween in winTweens) tween?.Kill();
     winTweens.Clear();
 
@@ -1559,10 +1563,19 @@ private IEnumerator PlayWinPresentation(List<WinLine> winLines, System.Action on
     // and cancelling them here would tear them down the moment they opened.
     if (interruptedBySpin)
     {
-      winPopup?.CancelImmediate();
-      freeSpinPresenter?.CancelImmediate();
-      AudioManager.Instance?.StopWin();
+      if (winPopup != null) winPopup.CancelImmediate();
+      if (freeSpinPresenter != null) freeSpinPresenter.CancelImmediate();
+      if (AudioManager.Instance != null) AudioManager.Instance.StopWin();
     }
+  }
+
+  internal void ForceStopImmediately()
+  {
+    StopAllCoroutines();
+    KillAllTweens();
+    StopAllGoldenEffects();
+    isSpinning = false;
+    AudioManager.Instance?.StopReelSpin(immediate: true);
   }
 
   private void KillAllTweens()
@@ -1577,7 +1590,7 @@ private IEnumerator PlayWinPresentation(List<WinLine> winLines, System.Action on
   private void OnDestroy()
   {
     KillAllTweens();
-    KillWinTweens();
+    KillWinTweens(stopCoroutine: true, interruptedBySpin: false);
     ClearStickyWilds();
   }
 

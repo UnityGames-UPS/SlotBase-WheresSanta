@@ -67,7 +67,10 @@ public class BonusManager : MonoBehaviour
     private bool hasRevealedRemaining;
     private bool waitingForResult;
     private bool takeRequested;
+    private bool isRevealingGifts;
+    private bool hasStarted;
     private Tween totalWinTween;
+    private Coroutine revealCoroutine;
 
     internal double Totalwinamount = 0;
 
@@ -162,7 +165,15 @@ public class BonusManager : MonoBehaviour
         hasRevealedRemaining = false;
         waitingForResult = false;
         takeRequested = false;
+        isRevealingGifts = false;
+        hasStarted = false;
         Totalwinamount = 0;
+
+        StopAllCoroutines();
+        revealCoroutine = null;
+        totalWinTween?.Kill();
+        totalWinTween = null;
+        totalWinScreenBg?.DOKill();
 
         AudioManager.Instance?.SetBonusActive(true);
         AudioManager.Instance?.StopReelSpin(immediate: true);
@@ -227,15 +238,30 @@ public class BonusManager : MonoBehaviour
 
     private void OnStartButtonClicked()
     {
+        if (hasStarted || isRevealingGifts || isOver) return;
+        if ((gameManager != null && !gameManager.isInBonus) || christmasGift == null || !christmasGift.activeInHierarchy) return;
+        hasStarted = true;
         SetStartButtonInteractable(false);
+        uiManager?.UpdateWinDisplay(0);
         if (darkOverlay != null) darkOverlay.SetActive(false);
         if (SantaHasLeftGifts != null) SantaHasLeftGifts.SetActive(true);
 
-        StartCoroutine(RevealGiftsSequentially());
+        if (revealCoroutine != null) StopCoroutine(revealCoroutine);
+        revealCoroutine = StartCoroutine(RevealGiftsSequentially());
     }
 
     private IEnumerator RevealGiftsSequentially()
     {
+        isRevealingGifts = true;
+        if (giftButtons == null || giftButtons.Length == 0)
+        {
+            isRevealingGifts = false;
+            revealCoroutine = null;
+            if (SantaHasLeftGifts != null) SantaHasLeftGifts.SetActive(false);
+            if (pickGift != null) pickGift.SetActive(true);
+            yield break;
+        }
+
         int buttonsToShow = giftCount > 0 ? Mathf.Min(giftCount, giftButtons.Length)
                                            : giftButtons.Length;
 
@@ -244,10 +270,14 @@ public class BonusManager : MonoBehaviour
             if (giftButtons != null && i < giftButtons.Length && giftButtons[i] != null)
             {
                 giftButtons[i].gameObject.SetActive(true);
-                giftButtons[i].interactable = true;
+                giftButtons[i].interactable = false;
             }
             yield return new WaitForSeconds(0.2f);
         }
+
+        isRevealingGifts = false;
+        revealCoroutine = null;
+        SetAllGiftButtonsInteractable(true);
 
         if (SantaHasLeftGifts != null) SantaHasLeftGifts.SetActive(false);
         if (pickGift != null) pickGift.SetActive(true);
@@ -261,6 +291,7 @@ public class BonusManager : MonoBehaviour
     private void OnGiftButtonClicked(int buttonIndex)
     {
         if (isOver) return;
+        if (isRevealingGifts) return;
         if (waitingForResult) return;
 
         if (giftButtons == null || buttonIndex < 0 || buttonIndex >= giftButtons.Length) return;
@@ -271,16 +302,23 @@ public class BonusManager : MonoBehaviour
 
         AudioManager.Instance?.PlayGiftOpen();
 
-        if (socketIOManager != null)
+        if (socketIOManager != null && socketIOManager.isConnected)
         {
             socketIOManager.SendBonusRequest(buttonIndex);
         }
         else
         {
-            Debug.LogWarning("[BonusManager] socketIOManager is null — cannot send bonus request.");
+            Debug.LogWarning("[BonusManager] socketIOManager is null or disconnected — cannot send bonus request.");
             SetAllGiftButtonsInteractable(true);
             waitingForResult = false;
         }
+    }
+
+    internal void OnBonusRequestFailed()
+    {
+        waitingForResult = false;
+        if (!isOver)
+            SetAllGiftButtonsInteractable(true);
     }
 
     public void OnBonusResult(BonusResultPayload payload)
@@ -292,11 +330,16 @@ public class BonusManager : MonoBehaviour
         int confirmedIndex = payload.giftIndex;
         isOver = payload.isOver;
         picksMade = payload.picksMade;
-        Totalwinamount += payload.prizeWin;
+        if (payload.pickCount > 0)
+            pickCount = payload.pickCount;
+        if (InitDataConverter.IsValidBalance(payload.totalBonusWin) && payload.totalBonusWin > 0)
+            Totalwinamount = System.Math.Max(Totalwinamount, payload.totalBonusWin);
+        else if (InitDataConverter.IsValidBalance(payload.prizeWin))
+            Totalwinamount += payload.prizeWin;
 
         RevealGift(confirmedIndex, payload.prizeWin);
 
-        int remaining = pickCount - picksMade;
+        int remaining = isOver ? 0 : Mathf.Max(0, pickCount - picksMade);
         UpdatePickPrompt(remaining, picksMade);
 
         UpdateWinText();
@@ -389,6 +432,7 @@ public class BonusManager : MonoBehaviour
     {
         if (bonusWinText != null)
             bonusWinText.text = ConvertToSpriteFont(Totalwinamount);
+        uiManager?.UpdateWinDisplay(Totalwinamount);
     }
 
 
@@ -402,6 +446,12 @@ public class BonusManager : MonoBehaviour
     {
         if (hasRevealedRemaining) return;
         hasRevealedRemaining = true;
+        isRevealingGifts = false;
+        if (revealCoroutine != null)
+        {
+            StopCoroutine(revealCoroutine);
+            revealCoroutine = null;
+        }
 
         if (pickGiftText != null) pickGiftText.gameObject.SetActive(false);
 
@@ -489,7 +539,7 @@ public class BonusManager : MonoBehaviour
 
     private void OnTakeButtonClicked()
     {
-        if ((totalWinScreen == null || !totalWinScreen.activeInHierarchy) && (gameManager == null || !gameManager.isInBonus))
+        if ((totalWinScreen == null || !totalWinScreen.activeInHierarchy) || (gameManager != null && !gameManager.isInBonus))
         {
             return;
         }
@@ -518,7 +568,7 @@ public class BonusManager : MonoBehaviour
         if (totalWinText != null) totalWinText.gameObject.SetActive(false);
         if (christmasGift != null) christmasGift.SetActive(false);
 
-        if (gameManager == null || !gameManager.isInFreeSpins)
+        if (gameManager == null || (!gameManager.isInFreeSpins && !gameManager.IsFreeSpinsPending))
         {
             SetTitlesActive(true);
             SetSpinButtonInteractable(true);
@@ -528,7 +578,7 @@ public class BonusManager : MonoBehaviour
             gameManager.OnBonusComplete();
 
         if (uiManager != null)
-            uiManager.UpdateBalanceDisplay(force: true);
+            uiManager.UpdateBalanceDisplay(force: gameManager == null || !gameManager.isInFreeSpins);
     }
 
     public void UpdateBonusOrientationLayout(bool isPortrait)
@@ -635,8 +685,8 @@ public class BonusManager : MonoBehaviour
     }
 
 
-    private string ConvertToSpriteFont(double val) => ConvertToSpriteFont(val.ToString("0.##"));
-    private string ConvertToSpriteFont(int val) => ConvertToSpriteFont(val.ToString());
+    private string ConvertToSpriteFont(double val) => ConvertToSpriteFont(val.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture));
+    private string ConvertToSpriteFont(int val) => ConvertToSpriteFont(val.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
     private string ConvertToSpriteFontFixed(double val, int decimals)
     {
@@ -663,7 +713,7 @@ public class BonusManager : MonoBehaviour
             decPart = cleanVal.Substring(dotIndex + 1);
         }
 
-        if (double.TryParse(intPart, out double intVal))
+        if (double.TryParse(intPart, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double intVal))
             intPart = intVal.ToString("#,##0", System.Globalization.CultureInfo.InvariantCulture);
 
         string formatted = (hasDollar ? "$" : string.Empty) + intPart + (decPart != null ? "." + decPart : string.Empty);

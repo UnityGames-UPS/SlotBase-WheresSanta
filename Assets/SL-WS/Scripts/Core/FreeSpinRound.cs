@@ -40,11 +40,12 @@ internal class FreeSpinRound
 
   internal static FreeSpinRound FromTrigger(int totalSpins, double triggerWin, int multiplier = 1)
   {
+    double safeTrigger = InitDataConverter.IsValidBalance(triggerWin) ? triggerWin : 0;
     return new FreeSpinRound
     {
       totalSpins = Mathf.Max(0, totalSpins),
-      accumulatedWin = triggerWin,
-      triggerWin = triggerWin,
+      accumulatedWin = safeTrigger,
+      triggerWin = safeTrigger,
       multiplier = Mathf.Max(1, multiplier)
     };
   }
@@ -63,12 +64,13 @@ internal class FreeSpinRound
   /// </summary>
   internal void RecordSpin(double winAmount, int freeSpinsRemaining)
   {
-    accumulatedWin += winAmount;
-    featureWins += winAmount;
-    if (freeSpinsRemaining > totalSpins - spinsUsed)
+    if (InitDataConverter.IsValidBalance(winAmount))
     {
-      totalSpins = spinsUsed + freeSpinsRemaining;
+      accumulatedWin += winAmount;
+      featureWins += winAmount;
     }
-    spinsUsed = Mathf.Clamp(totalSpins - freeSpinsRemaining, 0, totalSpins);
+    int safeRemaining = Mathf.Max(0, freeSpinsRemaining);
+    totalSpins = Mathf.Max(totalSpins, spinsUsed + 1 + safeRemaining);
+    spinsUsed = totalSpins - safeRemaining;
   }
 }

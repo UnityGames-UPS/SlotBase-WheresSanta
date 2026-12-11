@@ -528,8 +528,15 @@ public class UIManager : MonoBehaviour
     internal void OnGameInitialized()
     {
         currentWinDisplayValue = 0;
+        totalFreeSpinsAwarded = 0;
+        isSpecialWinActive = false;
+        HideFreeSpinDisplay();
+        SetButtonActive(autoSpinStopButton, autoSpinStopButtonPortrait, false);
+        isFreeSpinBackground = false;
+        ApplyBackgroundVisibility();
+        if (gameManager != null) EnableControlsAfterWinAnimation();
         UpdateBetDisplay();
-        UpdateBalanceDisplay();
+        UpdateBalanceDisplay(force: true);
         UpdateWinDisplay(0);
     }
 
@@ -542,13 +549,17 @@ public class UIManager : MonoBehaviour
             // Stop is live during free spins exactly as it is in the base game — the player is
             // watching the same reels. Only the BET controls stay locked, because the stake is
             // fixed for the round.
-            SetSpinStopButtonStates(isSpinningState: true, isInteractable: true);
+            SetSpinStopButtonStates(isSpinningState: false, isInteractable: false);
+            SetBetControlsEnabled(false);
 
             // The counter ticks HERE, as this spin's reels start, rather than when its result
             // lands — so the player sees "2 of 10" for the whole of spin 2 instead of the
             // number changing under them partway through it.
             if (gameManager.currentRound != null)
+            {
                 UpdateFreeSpinCount(gameManager.freeSpinsRemaining, gameManager.currentRound.totalSpins);
+                UpdateWinDisplay(gameManager.currentRound.featureWins);
+            }
         }
         else
         {
@@ -571,7 +582,7 @@ public class UIManager : MonoBehaviour
         }
         else if (gameManager.isInFreeSpins)
         {
-            SetSpinStopButtonStates(isSpinningState: true, isInteractable: false);
+            SetSpinStopButtonStates(isSpinningState: false, isInteractable: false);
         }
         else
         {
@@ -597,7 +608,7 @@ public class UIManager : MonoBehaviour
     {
         if (gameManager == null || !gameManager.isInFreeSpins) return result.winAmount;
 
-        return gameManager.currentRound != null ? gameManager.currentRound.accumulatedWin
+        return gameManager.currentRound != null ? gameManager.currentRound.featureWins
                                                 : result.winAmount;
     }
 
@@ -617,7 +628,12 @@ public class UIManager : MonoBehaviour
             // pressable and does nothing, since RequestStop ignores anything but Spinning.
             // The base game shows the spin button at this point; free spins cannot, because
             // the player does not start these spins, so a greyed Stop is what is left.
-            SetSpinStopButtonStates(isSpinningState: true, isInteractable: false);
+            SetSpinStopButtonStates(isSpinningState: false, isInteractable: false);
+        }
+        else if (gameManager.isInBonus || gameManager.IsBonusPending() ||
+                 gameManager.IsFreeSpinsPending || gameManager.waitingForFreeSpinStart)
+        {
+            DisableControlsDuringWinAnimation();
         }
         else
         {
@@ -666,6 +682,8 @@ public class UIManager : MonoBehaviour
     internal void EnableControlsAfterWinAnimation()
     {
         if (isSpecialWinActive) return;
+        if (gameManager != null && (gameManager.isInBonus || gameManager.IsBonusPending() ||
+            gameManager.IsFreeSpinsPending || gameManager.waitingForFreeSpinStart)) return;
 
         if (gameManager.isAutoPlaying)
         {
@@ -674,7 +692,7 @@ public class UIManager : MonoBehaviour
         else if (gameManager.isInFreeSpins)
         {
             // Presentation over, reels already down — same reasoning as OnSpinCompleted.
-            SetSpinStopButtonStates(isSpinningState: true, isInteractable: false);
+            SetSpinStopButtonStates(isSpinningState: false, isInteractable: false);
         }
         else
         {
@@ -726,20 +744,7 @@ public class UIManager : MonoBehaviour
 
     internal void DisableSpinButtonDuringStop()
     {
-        if (gameManager.isAutoPlaying)
-        {
-            SetButtonActive(spinButton, spinButtonPortrait, false);
-            SetButtonActive(stopButton, stopButtonPortrait, false);
-            SetButtonActive(autoSpinStopButton, autoSpinStopButtonPortrait, true);
-            SetButtonInteractable(autoSpinStopButton, autoSpinStopButtonPortrait, false);
-        }
-        else
-        {
-            SetButtonActive(autoSpinStopButton, autoSpinStopButtonPortrait, false);
-            SetButtonActive(spinButton, spinButtonPortrait, false);
-            SetButtonActive(stopButton, stopButtonPortrait, true);
-            SetButtonInteractable(stopButton, stopButtonPortrait, false);
-        }
+        SetSpinStopButtonStates(isSpinningState: !gameManager.isInFreeSpins, isInteractable: false);
     }
 
     internal void SetSpinStopButtonStates(bool isSpinningState, bool isInteractable)
@@ -750,6 +755,13 @@ public class UIManager : MonoBehaviour
             SetButtonActive(stopButton, stopButtonPortrait, false);
             SetButtonActive(autoSpinStopButton, autoSpinStopButtonPortrait, true);
             SetButtonInteractable(autoSpinStopButton, autoSpinStopButtonPortrait, isInteractable);
+        }
+        else if (gameManager.isInFreeSpins)
+        {
+            SetButtonActive(autoSpinStopButton, autoSpinStopButtonPortrait, false);
+            SetButtonActive(stopButton, stopButtonPortrait, false);
+            SetButtonActive(spinButton, spinButtonPortrait, true);
+            SetButtonInteractable(spinButton, spinButtonPortrait, false);
         }
         else
         {
@@ -799,7 +811,11 @@ public class UIManager : MonoBehaviour
 
     internal void OnSpinButtonHeld()
     {
-        if (gameManager.currentState == GameState.Idle && !gameManager.isAutoPlaying)
+        if (gameManager != null && gameManager.currentState == GameState.Idle &&
+            !gameManager.isAutoPlaying && !gameManager.isInFreeSpins &&
+            !gameManager.isInBonus && !gameManager.waitingForFreeSpinStart &&
+            !gameManager.IsBonusPending() && !gameManager.IsFreeSpinsPending &&
+            !isSpecialWinActive)
         {
             AudioManager.Instance?.PlayButton();
             OpenAutoPlayPanel();
@@ -872,12 +888,19 @@ public class UIManager : MonoBehaviour
         SetButtonActive(autoSpinStopButton, autoSpinStopButtonPortrait, false);
 
         bool isRoundActive = gameManager.IsSpinning() || gameManager.lastResult != null;
+        bool isFeatureActiveOrPending = gameManager.isInFreeSpins || gameManager.isInBonus ||
+                                        gameManager.IsBonusPending() || gameManager.IsFreeSpinsPending ||
+                                        gameManager.waitingForFreeSpinStart || isSpecialWinActive;
 
-        if (!isRoundActive && !gameManager.isInFreeSpins)
+        if (!isRoundActive && !isFeatureActiveOrPending)
         {
             SetSpinStopButtonStates(isSpinningState: false, isInteractable: true);
             SetBetControlsEnabled(true);
             SetButtonInteractable(settingsOpenButton, settingsOpenButtonPortrait, true);
+        }
+        else if (isFeatureActiveOrPending)
+        {
+            DisableControlsDuringWinAnimation();
         }
         else if (isRoundActive)
         {
@@ -1090,8 +1113,8 @@ public class UIManager : MonoBehaviour
     private void ShowGameRulesPanel()
     {
         if (gameRulesPanel == null) return;
-        UpdateGameRulesDynamicTexts();
         gameRulesPanel.SetActive(true);
+        UpdateGameRulesDynamicTexts();
     }
 
     private void CloseGameRulesPanel()
@@ -1148,11 +1171,8 @@ public class UIManager : MonoBehaviour
     internal void OnFreeSpinsStarted(int spins)
     {
         totalFreeSpinsAwarded = spins;
-
-        // The win field is deliberately NOT cleared. The base spin that triggered the round
-        // has already won something — its line wins plus the 1x total stake the trigger itself
-        // pays — and the round's total is seeded with that, so the number on screen carries
-        // straight on and climbs rather than blanking and starting again.
+        SetSpinStopButtonStates(isSpinningState: false, isInteractable: false);
+        SetBetControlsEnabled(false);
     }
 
     /// <summary>
@@ -1163,8 +1183,11 @@ public class UIManager : MonoBehaviour
     internal void OnFreeSpinsEnded(double totalRoundWin, int totalSpinsUsed)
     {
         totalFreeSpinsAwarded = 0;
+        SpriteNumberFormatter.Apply(totalFSText, 0, maxDecimals: 0, grouping: false);
+        SpriteNumberFormatter.Apply(currentFSText, 0, maxDecimals: 0, grouping: false);
 
         HideFreeSpinDisplay();
+        UpdateBalanceDisplay(force: true);
 
         // The round total stays on screen, as any base-game win would. The next spin's
         // OnSpinStarted is what clears it.
@@ -1187,6 +1210,7 @@ public class UIManager : MonoBehaviour
         SpriteNumberFormatter.Apply(totalFSText, totalSpins, maxDecimals: 0, grouping: false);
 
         UpdateFreeSpinCount(totalSpins, totalSpins);
+        UpdateWinDisplay(gameManager?.currentRound != null ? gameManager.currentRound.featureWins : 0);
     }
 
     internal void HideFreeSpinDisplay()
@@ -1432,6 +1456,7 @@ public class UIManager : MonoBehaviour
     internal void UpdateBalanceDisplay(bool force = false)
     {
         if (!force && gameManager != null && (gameManager.isInFreeSpins || gameManager.isInBonus)) return;
+        if (gameManager == null || gameManager.playerData == null) return;
 
         SetTMPText(balanceText, balanceTextPortrait, "BALANCE : " + FormatAmount(gameManager.playerData.balance));
     }
@@ -1442,7 +1467,7 @@ public class UIManager : MonoBehaviour
         if (winAmountText) winAmountText.text = FormatAmount(amount);
         if (winAmountTextPortrait) winAmountTextPortrait.text = "WIN " + FormatAmount(amount);
 
-        bool showWinText = amount > 0 || (gameManager != null && gameManager.isInFreeSpins);
+        bool showWinText = amount > 0 || (gameManager != null && (gameManager.isInFreeSpins || gameManager.isInBonus));
 
         if (showWinText)
         {
@@ -1526,7 +1551,12 @@ public class UIManager : MonoBehaviour
         var symbol = gameManager.gameConfig.symbols.Find(s => s.id == symbolId);
         if (symbol?.multipliers == null) return;
 
-        double lineBet = (gameManager != null && gameManager.currentBetAmount > 0) ? gameManager.currentBetAmount : 1.0;
+        var bets = gameManager?.gameConfig?.availableBets;
+        double lineBet = (gameManager != null && gameManager.currentBetAmount > 0)
+            ? gameManager.currentBetAmount
+            : (bets != null && gameManager.currentBetIndex >= 0 && gameManager.currentBetIndex < bets.Count
+                ? bets[gameManager.currentBetIndex]
+                : 1.0);
 
         string result = "";
         for (int i = 0; i < symbol.multipliers.Count; i++)

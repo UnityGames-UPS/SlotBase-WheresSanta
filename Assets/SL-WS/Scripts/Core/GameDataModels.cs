@@ -70,6 +70,8 @@ public class ServerFeatures
   public FreeGames freeGames;
   public WildSubstitution wildSubstitution;
   public ChristmasGiftsBonus christmasGiftsBonus;
+  public GameStateData gameState;
+  public int freeSpinsRemaining;
 
 
   /// <summary>Minimum symbols on adjacent reels from the leftmost reel for a line to pay.</summary>
@@ -479,6 +481,7 @@ public static class InitDataConverter
 {
   internal static GameConfig ConvertToGameConfig(InitData serverData)
   {
+    if (serverData == null) serverData = new InitData();
     int lineCount = (serverData.gameData?.lines != null && serverData.gameData.lines.Count > 0)
         ? serverData.gameData.lines.Count
         : (serverData.gameData != null && serverData.gameData.totalLines > 0 ? serverData.gameData.totalLines : 20);
@@ -698,30 +701,38 @@ public static class InitDataConverter
     return new PlayerData
     {
       // balance = serverPlayer.balance,
-      balance = serverPlayer != null ? serverPlayer.balance : 0,
+      balance = ValidOrNull(serverPlayer?.balance) ?? 0,
       currentBetIndex = defaultBetIndex
     };
   }
 
+  internal static bool IsValidBalance(double value) => !double.IsNaN(value) && !double.IsInfinity(value) && value >= 0;
+  private static double? ValidOrNull(double? value) => value.HasValue && IsValidBalance(value.Value) ? value : null;
+
   /// <summary>
   /// Converts server response to client SpinResult
   /// </summary>
-  internal static SpinResult ConvertServerResponseToSpinResult(ServerSpinResponse serverResponse, double currentBalance, double betAmount, GameConfig gameConfig)
+  internal static SpinResult ConvertServerResponseToSpinResult(ServerSpinResponse serverResponse, double currentBalance, double betAmount, GameConfig gameConfig, bool skipBetDeduction = false)
   {
+    if (serverResponse == null) serverResponse = new ServerSpinResponse();
     var payload = serverResponse.payload;
 
-    double winAmountVal = payload != null ? (payload.totalWin > 0 ? payload.totalWin : payload.winAmount) : 0;
+    double? payloadTotalWin = ValidOrNull(payload?.totalWin);
+    double winAmountVal = (payloadTotalWin.HasValue && payloadTotalWin.Value > 0)
+        ? payloadTotalWin.Value
+        : (ValidOrNull(payload?.winAmount) ?? 0);
     // double totalPay = (gameConfig != null && gameConfig.creditDivisor > 0) ? betAmount * gameConfig.creditDivisor : betAmount * 25;
     double totalPay = (gameConfig != null && gameConfig.creditDivisor > 0)
         ? betAmount * gameConfig.creditDivisor
         : betAmount * (gameConfig != null && gameConfig.paylineCount > 0 ? gameConfig.paylineCount : 20);
-    double newBalance = serverResponse.player?.balance ?? CalculateNewBalance(currentBalance, totalPay, winAmountVal);
+    double newBalance = ValidOrNull(serverResponse.player?.balance)
+        ?? CalculateNewBalance(currentBalance, skipBetDeduction ? 0 : totalPay, winAmountVal);
 
     // int spinsRemaining = payload != null ? payload.freeSpinsRemaining : 0;
     // bool inFeature = payload?.activeFeature != null && payload.activeFeature.Count > 0;
     var scatterObj = payload?.scatter ?? serverResponse.scatter;
     int spinsRemaining = payload?.freeSpinsRemaining ?? 0;
-    if (spinsRemaining == 0 && scatterObj != null && scatterObj.freeGamesTriggered)
+    if (spinsRemaining == 0 && (payload == null || !payload.isFreeSpin) && scatterObj != null && scatterObj.freeGamesTriggered)
     {
       spinsRemaining = scatterObj.spinsAwarded;
     }
@@ -856,7 +867,7 @@ public static class InitDataConverter
   private static List<List<int>> ConvertReelsToMatrix(List<List<int>> payloadMatrix, List<List<string>> rootMatrix, GameConfig gameConfig)
   {
     int rowCount = gameConfig != null ? gameConfig.rowCount : 3;
-    if (payloadMatrix != null && payloadMatrix.Count > 0)
+    if (payloadMatrix != null && payloadMatrix.Count > 0 && payloadMatrix[0] != null && payloadMatrix[0].Count > 0)
     {
       int totalRows = payloadMatrix.Count;
       int totalCols = payloadMatrix[0].Count;
@@ -867,13 +878,14 @@ public static class InitDataConverter
         var column = new List<int>();
         for (int row = 0; row < totalRows; row++)
         {
-          column.Add(payloadMatrix[row][col]);
+          var r = payloadMatrix[row];
+          column.Add((r != null && col < r.Count) ? r[col] : 0);
         }
         matrix.Add(column);
       }
       return matrix;
     }
-    if (rootMatrix != null && rootMatrix.Count > 0)
+    if (rootMatrix != null && rootMatrix.Count > 0 && rootMatrix[0] != null && rootMatrix[0].Count > 0)
     {
       int totalRows = rootMatrix.Count;
       int totalCols = rootMatrix[0].Count;
@@ -884,7 +896,9 @@ public static class InitDataConverter
         var column = new List<int>();
         for (int row = 0; row < totalRows; row++)
         {
-          int.TryParse(rootMatrix[row][col], out int id);
+          var r = rootMatrix[row];
+          int id = 0;
+          if (r != null && col < r.Count) int.TryParse(r[col], out id);
           column.Add(id);
         }
         matrix.Add(column);
@@ -912,7 +926,7 @@ public static class InitDataConverter
 
   private static double CalculateNewBalance(double currentBalance, double totalPay, double winAmount)
   {
-    return currentBalance + winAmount;
+    return Math.Max(0, (ValidOrNull(currentBalance) ?? 0) - (ValidOrNull(totalPay) ?? 0) + (ValidOrNull(winAmount) ?? 0));
   }
 }
 

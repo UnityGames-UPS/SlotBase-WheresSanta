@@ -82,6 +82,7 @@ internal class FreeSpinPresenter : MonoBehaviour
 
   // The round the outro is closing, so a cancelled outro can still apply its reset meters.
   private FreeSpinRound outroRound;
+  private SpinResult outroBackendResult;
   private bool dismissRequested;
   private bool collectRequested;
   private bool takeRequested;
@@ -255,6 +256,7 @@ internal class FreeSpinPresenter : MonoBehaviour
 
   private void OnDismissPressed()
   {
+    if (!IsActive) return;
     if (!dismissRequested)
     {
       dismissRequested = true;
@@ -295,12 +297,13 @@ internal class FreeSpinPresenter : MonoBehaviour
   /// reset, the background switched back and the motorboat crossing before control returns.
   /// Wait for it with <see cref="WaitForCompletion"/>.
   /// </summary>
-  internal void BeginOutro(FreeSpinRound round)
+  internal void BeginOutro(FreeSpinRound round, SpinResult backendResult = null)
   {
     if (round == null) return;
 
     if (sequence != null) StopCoroutine(sequence);
     outroRound = round;
+    outroBackendResult = backendResult;
     sequence = StartCoroutine(OutroRoutine(round));
   }
 
@@ -317,6 +320,7 @@ internal class FreeSpinPresenter : MonoBehaviour
 
     sequence = null;
     outroRound = null;
+    outroBackendResult = null;
     IsActive = false;
     uiManager?.OnWinPopupClosed();
   }
@@ -456,6 +460,14 @@ internal class FreeSpinPresenter : MonoBehaviour
     if (freeSpinEndScreenCanvasGroup != null)
       freeSpinEndScreenCanvasGroup.alpha = 0f;
 
+    int decimals = endScreenDecimals > 0 ? endScreenDecimals : 2;
+    if (gameWinText != null)
+      SpriteNumberFormatter.ApplyFixed(gameWinText, 0d, decimals, grouping: false);
+    if (featureWinText != null)
+      SpriteNumberFormatter.ApplyFixed(featureWinText, 0d, decimals, grouping: false);
+    if (totalWinText != null)
+      SpriteNumberFormatter.ApplyFixed(totalWinText, 0d, decimals, grouping: false);
+
     SetActive(freeSpinEndScreen, true);
     AudioManager.Instance?.PlayTotalWin();
 
@@ -475,15 +487,6 @@ internal class FreeSpinPresenter : MonoBehaviour
     double gameWin = GetGameWinAmount(round);
     double featureWin = GetFeatureWinAmount(round);
     double totalWin = GetTotalWinAmount(round);
-
-    int decimals = endScreenDecimals > 0 ? endScreenDecimals : 2;
-
-    if (gameWinText != null)
-      SpriteNumberFormatter.ApplyFixed(gameWinText, 0d, decimals, grouping: false);
-    if (featureWinText != null)
-      SpriteNumberFormatter.ApplyFixed(featureWinText, 0d, decimals, grouping: false);
-    if (totalWinText != null)
-      SpriteNumberFormatter.ApplyFixed(totalWinText, 0d, decimals, grouping: false);
 
     if (gameWin > 0 && gameWinText != null)
       yield return StartCoroutine(CountUpText(gameWinText, gameWin, textCountUpDuration));
@@ -535,15 +538,21 @@ internal class FreeSpinPresenter : MonoBehaviour
     SpriteNumberFormatter.ApplyFixed(targetText, targetAmount, decimals, grouping: false);
   }
 
+  private SpinResult BackendResult => outroBackendResult ?? gameManager?.lastResult;
+
+  private static bool IsPositiveValid(double value) =>
+      InitDataConverter.IsValidBalance(value) && value > 0;
+
+  private static bool HasBackendRoundSummary(SpinResult res) =>
+      res != null && (IsPositiveValid(res.gameWin) || IsPositiveValid(res.featureWin));
+
   private double GetGameWinAmount(FreeSpinRound round)
   {
-    if (gameManager?.lastResult != null && gameManager.lastResult.gameWin > 0)
-      return gameManager.lastResult.gameWin;
+    var res = BackendResult;
+    if (res != null && IsPositiveValid(res.gameWin))
+      return res.gameWin;
 
-    if (gameManager?.lastResult != null && gameManager.lastResult.baseLineWin > 0)
-      return gameManager.lastResult.baseLineWin;
-
-    if (round != null && round.triggerWin > 0)
+    if (round != null && IsPositiveValid(round.triggerWin))
       return round.triggerWin;
 
     return 0;
@@ -551,31 +560,33 @@ internal class FreeSpinPresenter : MonoBehaviour
 
   private double GetFeatureWinAmount(FreeSpinRound round)
   {
-    if (gameManager?.lastResult != null && gameManager.lastResult.featureWin > 0)
-      return gameManager.lastResult.featureWin;
+    var res = BackendResult;
+    double backendFeatureWin = (res != null && IsPositiveValid(res.featureWin)) ? res.featureWin : 0;
+    double roundFeatureWin = (round != null && IsPositiveValid(round.featureWins)) ? round.featureWins : 0;
 
-    if (round != null && round.featureWins > 0)
-      return round.featureWins;
-
-    return 0;
+    return Math.Max(backendFeatureWin, roundFeatureWin);
   }
 
   private double GetTotalWinAmount(FreeSpinRound round)
   {
-    if (gameManager?.lastResult != null && gameManager.lastResult.totalWin > 0)
-      return gameManager.lastResult.totalWin;
+    var res = BackendResult;
+    double combined = GetGameWinAmount(round) + GetFeatureWinAmount(round);
 
-    if (round != null && round.accumulatedWin > 0)
-      return round.accumulatedWin;
+    if (HasBackendRoundSummary(res))
+    {
+      double backendTotal = IsPositiveValid(res.totalWin)
+          ? res.totalWin
+          : (IsPositiveValid(res.grandTotalWin) ? res.grandTotalWin : 0);
+      return Math.Max(backendTotal, combined);
+    }
 
-    if (gameManager?.lastResult != null && gameManager.lastResult.grandTotalWin > 0)
-      return gameManager.lastResult.grandTotalWin;
-
-    return 0;
+    double roundTotal = (round != null && IsPositiveValid(round.accumulatedWin)) ? round.accumulatedWin : 0;
+    return Math.Max(roundTotal, combined);
   }
 
   public void OnTakeButtonClicked()
   {
+    if (!IsActive) return;
     if (takeRequested) return;
     takeRequested = true;
     AudioManager.Instance?.PlayTakeButton();
@@ -658,6 +669,7 @@ internal class FreeSpinPresenter : MonoBehaviour
     SetTitlesActive(true);
 
     outroRound = null;
+    outroBackendResult = null;
 
     IsActive = false;
     IsIntroBlocking = false;
